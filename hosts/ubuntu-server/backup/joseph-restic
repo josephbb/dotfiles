@@ -1,0 +1,11 @@
+#!/bin/bash
+set -eu
+
+cfg=/etc/restic-joseph
+RESTIC_REPOSITORY=$(cat "$cfg/repository")
+AWS_DEFAULT_REGION=$(cat "$cfg/region")
+AWS_ACCESS_KEY_ID=$(cat "$cfg/access-id")
+AWS_SECRET_ACCESS_KEY=$(cat "$cfg/secret-key")
+export RESTIC_REPOSITORY AWS_DEFAULT_REGION AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+export RESTIC_PASSWORD_FILE="$cfg/password"
+exec /usr/bin/restic "$@"

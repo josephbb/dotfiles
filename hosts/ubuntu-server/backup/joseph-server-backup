@@ -1,0 +1,75 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+
+cfg=/etc/restic-joseph
+stage=/var/backups/joseph-server
+ping_url=$(cat "$cfg/healthchecks-url")
+[[ "$ping_url" =~ ^https://hc-ping\.com/[0-9a-fA-F-]+$ ]]
+resume_forgejo=0
+export_marker=
+finish() {
+  local status=$?
+  local callback=$ping_url
+  if (( resume_forgejo )); then systemctl start forgejo || status=1; fi
+  if [[ -n "$export_marker" ]]; then rm -f -- "$export_marker" || status=1; fi
+  if (( status != 0 )); then callback+=/fail; fi
+  printf 'url = "%s"\n' "$callback" | curl -fsS --retry 2 --max-time 10 --config - >/dev/null || status=1
+  exit "$status"
+}
+trap finish EXIT
+
+projects=$(realpath -e /home/joseph/github)
+test -d "$projects"
+project_uuid=$(cat "$cfg/projects-uuid")
+test -n "$project_uuid"
+test "$(findmnt -rn -T "$projects" -o UUID)" = "$project_uuid"
+test -s /var/lib/forgejo/data/forgejo.db
+test -s /etc/forgejo/app.ini
+install -d -m 700 "$stage"
+
+if systemctl is-active --quiet forgejo; then
+  resume_forgejo=1
+  systemctl stop forgejo
+fi
+if pgrep -u git >/dev/null; then
+  echo "A Git operation is active. Retry after it completes." >&2
+  exit 1
+fi
+tar --sort=name --acls --xattrs --numeric-owner -cpf "$stage/forgejo.tar.new" -C / \
+  etc/forgejo var/lib/forgejo home/git etc/systemd/system/forgejo.service usr/local/bin/forgejo
+mv -f "$stage/forgejo.tar.new" "$stage/forgejo.tar"
+if (( resume_forgejo )); then
+  systemctl start forgejo
+  resume_forgejo=0
+fi
+
+export_marker=$(mktemp "$stage/nextcloud-export-start.XXXXXXXX")
+/snap/bin/nextcloud.export
+nextcloud_exports=/var/snap/nextcloud/common/backups
+mapfile -d '' -t exports < <(
+  find "$nextcloud_exports" -mindepth 1 -maxdepth 1 -type d -newer "$export_marker" -print0
+)
+if (( ${#exports[@]} != 1 )); then
+  echo "Could not identify exactly one new Nextcloud export." >&2
+  exit 1
+fi
+nextcloud_export=${exports[0]}
+
+files=(/home/joseph /etc/fstab /etc/ssh/sshd_config "$stage/forgejo.tar" "$nextcloud_export")
+if [[ -d /etc/ssh/sshd_config.d ]]; then files+=(/etc/ssh/sshd_config.d); fi
+if [[ -d /etc/ufw ]]; then files+=(/etc/ufw); fi
+if [[ "$projects" != /home/joseph/github ]]; then files+=("$projects"); fi
+if [[ -d /PATH_TO_YOUR_CONFIG ]]; then files+=(/PATH_TO_YOUR_CONFIG); fi
+if [[ -f "$cfg/include-research-db" ]]; then
+  runuser -u postgres -- pg_dump -Fc research > "$stage/research.dump.new"
+  mv -f "$stage/research.dump.new" "$stage/research.dump"
+  runuser -u postgres -- pg_dumpall --globals-only > "$stage/postgres-globals.sql.new"
+  mv -f "$stage/postgres-globals.sql.new" "$stage/postgres-globals.sql"
+  files+=("$stage/research.dump" "$stage/postgres-globals.sql")
+fi
+/usr/local/sbin/joseph-restic backup --tag joseph-server \
+  --exclude /home/joseph/.cache --exclude .venv --exclude __pycache__ \
+  --exclude .pytest_cache --exclude .mypy_cache --exclude .ruff_cache \
+  --exclude "$projects/IncentivesAnalysis/.cache" "${files[@]}"
+rm -r --one-file-system -- "$nextcloud_export"

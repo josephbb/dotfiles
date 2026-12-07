@@ -62,7 +62,11 @@
 
       homeConfigurations.ubuntu-server = home-manager.lib.homeManagerConfiguration {
         pkgs = nixpkgs.legacyPackages.x86_64-linux;
-        modules = [ ./hosts/ubuntu-server/home.nix ];
+        extraSpecialArgs = { inherit agenix; };
+        modules = [
+          agenix.homeManagerModules.default
+          ./hosts/ubuntu-server/home.nix
+        ];
       };
 
       # Project starters: nix flake new -t ~/dotfiles#<name> ~/Projects/...

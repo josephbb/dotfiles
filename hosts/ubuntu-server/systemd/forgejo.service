@@ -1,0 +1,15 @@
+[Unit]
+Description=Forgejo private Git service
+After=network.target
+ConditionPathExists=/etc/forgejo/app.ini
+
+[Service]
+User=git
+Group=git
+WorkingDirectory=/var/lib/forgejo
+Environment=HOME=/home/git USER=git
+ExecStart=/usr/local/bin/forgejo -w /var/lib/forgejo -c /etc/forgejo/app.ini web
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
