@@ -68,8 +68,35 @@ if [[ -f "$cfg/include-research-db" ]]; then
   mv -f "$stage/postgres-globals.sql.new" "$stage/postgres-globals.sql"
   files+=("$stage/research.dump" "$stage/postgres-globals.sql")
 fi
-/usr/local/sbin/joseph-restic backup --tag joseph-server \
-  --exclude /home/joseph/.cache --exclude .venv --exclude __pycache__ \
-  --exclude .pytest_cache --exclude .mypy_cache --exclude .ruff_cache \
-  --exclude "$projects/IncentivesAnalysis/.cache" "${files[@]}"
+# Nextcloud's export path changes each run. Match the previous snapshot by host and tag.
+backup_args=(
+  backup --group-by 'host,tags' --tag joseph-server
+  --exclude /home/joseph/.cache --exclude .venv --exclude __pycache__
+  --exclude .pytest_cache --exclude .mypy_cache --exclude .ruff_cache
+  --exclude "$projects/IncentivesAnalysis/.cache"
+  "${files[@]}"
+)
+
+local_status=0
+local_password=$cfg/local-password
+if [[ -f "$local_password" ]]; then
+  local_mount=/mnt/linuxstorage
+  local_repo=$local_mount/restic-joseph
+  local_uuid=$(findmnt -rn -M "$local_mount" -o UUID || true)
+  if [[ "$local_uuid" != d1798500-c15e-4005-8919-e6b1b9459a13 || ! -f "$local_repo/config" ]]; then
+    echo "Local backup repository is unavailable on LinuxStorage." >&2
+    local_status=1
+  else
+    echo "Backing up to the LinuxStorage HDD."
+    /usr/bin/restic --repo "$local_repo" --password-file "$local_password" "${backup_args[@]}" || local_status=$?
+  fi
+fi
+
+cloud_status=0
+echo "Backing up to Backblaze B2."
+/usr/local/sbin/joseph-restic "${backup_args[@]}" || cloud_status=$?
+if (( local_status != 0 || cloud_status != 0 )); then
+  printf 'Backup failed (local status %s, B2 status %s).\n' "$local_status" "$cloud_status" >&2
+  exit 1
+fi
 rm -r --one-file-system -- "$nextcloud_export"

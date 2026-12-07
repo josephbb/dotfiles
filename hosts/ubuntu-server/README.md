@@ -170,7 +170,48 @@ Test an off-site restore before enabling the timer. Put a test file in Nextcloud
 )
 ```
 
-After checking the restore and confirming the Healthchecks notification channel, enable the nightly timer.
+### Add the local LinuxStorage repository
+
+Mount the ext4 `LinuxStorage` volume (UUID `d1798500-c15e-4005-8919-e6b1b9459a13`) at `/mnt/linuxstorage`. Initialize the restic repository once at `/mnt/linuxstorage/restic-joseph`. Use the password you set at initialization in the configuration script below.
+
+After the current backup has finished, run this on Ubuntu from the GitHub checkout. It verifies the local credentials, installs the revised job, and starts a background run. The job exports Forgejo and Nextcloud once, then backs up the same files to LinuxStorage and B2. It attempts B2 even if LinuxStorage fails, and Healthchecks receives a failure signal if either destination fails.
+
+```bash
+(
+  set -e
+  state=$(systemctl show -p ActiveState --value joseph-backup.service)
+  case "$state" in
+    inactive|failed) ;;
+    *) printf 'Wait for the current backup to finish (state: %s).\n' "$state"; exit 1 ;;
+  esac
+  host_dir="$HOME/dotfiles/hosts/ubuntu-server"
+  sudo /bin/bash "$host_dir/configure-local-backup.sh"
+  sudo install -m 0700 "$host_dir/backup/joseph-server-backup" /usr/local/sbin/joseph-server-backup
+  sudo install -m 0644 "$host_dir/systemd/joseph-backup.service" /etc/systemd/system/joseph-backup.service
+  sudo systemctl daemon-reload
+  sudo systemctl start --no-block joseph-backup.service
+)
+sudo journalctl -fu joseph-backup.service
+```
+
+After the job succeeds, exit the log viewer with **Ctrl-C** and check both snapshot lists. Confirm the HDD snapshot by restoring a sample archive to a temporary directory. The B2 restore check above verifies the off-site copy.
+
+```bash
+(
+  set -e
+  local_repo=/mnt/linuxstorage/restic-joseph
+  password_file=/etc/restic-joseph/local-password
+  sudo /usr/local/sbin/joseph-restic snapshots --tag joseph-server
+  sudo restic --repo "$local_repo" --password-file "$password_file" snapshots --tag joseph-server
+  restore_dir=$(sudo mktemp -d /var/tmp/joseph-local-restore.XXXXXXXX)
+  sudo restic --repo "$local_repo" --password-file "$password_file" restore latest \
+    --tag joseph-server --target "$restore_dir" --include /var/backups/joseph-server/forgejo.tar
+  sudo tar -tf "$restore_dir/var/backups/joseph-server/forgejo.tar" >/dev/null
+  printf 'HDD restore verified at %s\n' "$restore_dir"
+)
+```
+
+After checking the restores and confirming the Healthchecks notification channel, enable the nightly timer. It runs at 03:15 server time with up to ten minutes of randomized delay. Both backup destinations run under systemd even when nobody is logged in.
 
 ```bash
 sudo systemctl enable --now joseph-backup.timer
