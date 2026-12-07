@@ -6,6 +6,13 @@ if (( EUID != 0 )); then
   exit 1
 fi
 
+replace_managed=false
+case "${1:-}" in
+  '') ;;
+  --replace-managed) replace_managed=true ;;
+  *) echo "Usage: install-services.sh [--replace-managed]" >&2; exit 2 ;;
+esac
+
 host_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 grep -Eq '^ID="?ubuntu"?$' /etc/os-release
 case "$(dpkg --print-architecture)" in
@@ -17,7 +24,7 @@ esac
 stage=$(mktemp -d)
 trap 'rm -r -- "$stage"' EXIT
 apt-get update
-apt-get install -y curl gnupg openssh-server git git-lfs ncurses-term sqlite3 restic ufw
+apt-get install -y curl gnupg openssh-server git git-lfs ncurses-term sqlite3 restic ufw zsh snapd
 
 if ! dpkg-query -W -f='${Status}' tailscale 2>/dev/null | grep -Fxq 'install ok installed'; then
   curl --proto '=https' -fsSL https://tailscale.com/install.sh -o "$stage/install-tailscale"
@@ -41,12 +48,17 @@ fi
 
 install_managed_file() {
   local source=$1 destination=$2 mode=$3
+  local previous
   if [[ -e "$destination" || -L "$destination" ]]; then
-    if ! cmp -s -- "$source" "$destination"; then
+    if cmp -s -- "$source" "$destination"; then return; fi
+    if ! "$replace_managed" || [[ ! -f "$destination" || -L "$destination" ]]; then
       printf 'Review the existing file before replacing it: %s\n' "$destination" >&2
       exit 1
     fi
-    return
+    install -d -m 0700 /var/backups/joseph-setup
+    previous=$(mktemp "/var/backups/joseph-setup/${destination##*/}.XXXXXXXX")
+    install -m 0600 -- "$destination" "$previous"
+    printf 'Saved previous %s to %s\n' "$destination" "$previous"
   fi
   install -m "$mode" -- "$source" "$destination"
 }

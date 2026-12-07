@@ -2,6 +2,44 @@
 
 The `ubuntu-server` Home Manager profile applies Joseph's tmux, Bash and Zsh, Git, SSH client and agenix settings with `rebuild`. The committed flake and lockfile live on GitHub. Ubuntu owns system packages and units. Run the following phases on the upgraded 26.04 LTS workstation.
 
+## Guided setup
+
+After installing Ubuntu, create the `joseph` user with sudo access and clone this branch from GitHub at `~/dotfiles`. Run the setup interactively as `joseph`. Keep a second SSH session open when applying UFW.
+
+```bash
+bash ~/dotfiles/hosts/ubuntu-server/server-setup.sh status
+bash ~/dotfiles/hosts/ubuntu-server/server-setup.sh setup
+```
+
+`setup` installs the packages and units, checks the Crucial and LinuxStorage UUIDs, writes missing mount entries, and applies Home Manager. It signs into Tailscale if needed, adds the SSH firewall rules, configures Forgejo and Nextcloud, publishes their private Serve endpoints, and configures restic. Existing service accounts, app data, and root-owned backup credentials are reused. Prior copies of updated service files are saved under `/var/backups/joseph-setup`. Run `setup` again after an interrupted sign-in or installation.
+
+The prompts that remain are Tailscale sign-in or HTTPS approval, UFW activation, initial Forgejo and Nextcloud accounts, and backup credentials when missing. Enable MagicDNS and HTTPS for the tailnet if prompted. The mount UUIDs belong to this workstation. For replacement disks, update the host's storage configuration before enabling the backup job.
+
+Use `status` while an upload is running. Once setup completes, start a background backup. After it succeeds and you have tested the Forgejo and Nextcloud restores, enable the nightly timer. The timer command verifies a sample restore from every configured destination before enabling the schedule.
+
+```bash
+bash ~/dotfiles/hosts/ubuntu-server/server-setup.sh backup
+sudo journalctl -fu joseph-backup.service
+```
+
+```bash
+bash ~/dotfiles/hosts/ubuntu-server/server-setup.sh enable-timer
+```
+
+## Recovery from an existing snapshot
+
+Clone the setup branch from GitHub on the recovery machine, then run `recover b2` or `recover local`. The B2 option prompts for the credentials and opens the existing repository if needed. The local option checks the LinuxStorage mount and prompts for its repository password if needed. Check space in `/var/tmp` first. The command restores and verifies the chosen snapshot in a private scratch directory and prints its path. Use a snapshot ID after `b2` or `local` to select an earlier backup.
+
+```bash
+bash ~/dotfiles/hosts/ubuntu-server/server-setup.sh recover b2 latest
+```
+
+Review that directory before importing service data. Copy back desired home files from its `home/joseph/` subtree. For Forgejo, the archive at `var/backups/joseph-server/forgejo.tar` contains the repositories, database, configuration and SSH keys. Start with a fresh destination and install the base packages and unit with `install-services.sh`. Create the service user with `sudo adduser --system --group --home /home/git --shell /bin/bash --disabled-password git` if it does not exist. With Forgejo stopped, extract `etc/forgejo`, `var/lib/forgejo`, and `home/git/.ssh` from the archive. Set the restored data and SSH directories to `git:git`, and keep `/etc/forgejo/app.ini` owned by `root:git` with mode `0640`. Check `DOMAIN`, `SSH_DOMAIN`, and `ROOT_URL` if the tailnet hostname changed. Run `forgejo migrate` as `git` using the restored configuration before starting Forgejo. [Forgejo data directories and service account](https://forgejo.org/docs/latest/admin/installation/binary/)
+
+For Nextcloud, locate the timestamped export under `var/snap/nextcloud/common/backups/` in the recovery directory. Copy that export into the destination snap's `/var/snap/nextcloud/common/` and run `sudo nextcloud.import` with its path. Use a fresh or intentionally empty Nextcloud installation because the import replaces application data. Re-run setup to verify the tailnet endpoints after restoring. [Nextcloud export and import](https://github.com/nextcloud-snap/nextcloud-snap/wiki/Export-and-Import)
+
+The sections below document the same phases for individual setup and troubleshooting.
+
 ## Terminal, GitHub and agenix
 
 From Ubuntu, check the terminal database for your user and for sudo.
