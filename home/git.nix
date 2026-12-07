@@ -1,4 +1,4 @@
-{ ... }:
+{ pkgs, ... }:
 {
   programs.delta = {
     enable = true;
@@ -22,7 +22,7 @@
       init.defaultBranch = "main";
       pull.rebase = true;
       push.autoSetupRemote = true;
-      core.editor = "code --wait";
+      core.editor = if pkgs.stdenv.hostPlatform.isDarwin then "code --wait" else "nano";
       fetch.prune = true;
       diff.colorMoved = "default";
       alias = {

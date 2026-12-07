@@ -1,4 +1,4 @@
-{ pkgs, config, ... }:
+{ pkgs, config, lib, ... }:
 {
   # Official AWS CLI install.sh puts `aws` here (see scripts/rebuild.sh).
   home.sessionPath = [ "${config.home.homeDirectory}/.local/bin" ];
@@ -21,19 +21,22 @@
       theme = "";
     };
 
-    shellAliases = {
-      ls = "eza";
-      ll = "eza -l --git";
-      la = "eza -la --git";
-      cat = "bat";
-      g = "git";
-      rebuild = "${config.home.homeDirectory}/dotfiles/scripts/rebuild.sh";
-      feature = "${config.home.homeDirectory}/dotfiles/scripts/feature.sh";
-      feature-enable = "${config.home.homeDirectory}/dotfiles/scripts/feature.sh enable";
-      feature-disable = "${config.home.homeDirectory}/dotfiles/scripts/feature.sh disable";
-      # Containers: start the Colima VM, then use docker as usual
-      colima-start = "colima start --cpu 4 --memory 8 --disk 60";
-    };
+    shellAliases =
+      {
+        ls = "eza";
+        ll = "eza -l --git";
+        la = "eza -la --git";
+        cat = "bat";
+        g = "git";
+      }
+      // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+        rebuild = "${config.home.homeDirectory}/dotfiles/scripts/rebuild.sh";
+        feature = "${config.home.homeDirectory}/dotfiles/scripts/feature.sh";
+        feature-enable = "${config.home.homeDirectory}/dotfiles/scripts/feature.sh enable";
+        feature-disable = "${config.home.homeDirectory}/dotfiles/scripts/feature.sh disable";
+        # Containers: start the Colima VM, then use docker as usual
+        colima-start = "colima start --cpu 4 --memory 8 --disk 60";
+      };
 
     initContent = ''
       # nix-direnv
@@ -117,13 +120,15 @@
 
   # Ghostty config (app itself is a Homebrew cask).
   # Always dark — does not follow macOS appearance.
-  xdg.configFile."ghostty/config".text = ''
-    font-family = IosevkaTerm Nerd Font
-    font-size = 14
-    theme = Gruvbox Material Dark
-    macos-option-as-alt = true
-    window-padding-x = 8
-    window-padding-y = 6
-    copy-on-select = clipboard
-  '';
+  xdg.configFile = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
+    "ghostty/config".text = ''
+      font-family = IosevkaTerm Nerd Font
+      font-size = 14
+      theme = Gruvbox Material Dark
+      macos-option-as-alt = true
+      window-padding-x = 8
+      window-padding-y = 6
+      copy-on-select = clipboard
+    '';
+  };
 }
