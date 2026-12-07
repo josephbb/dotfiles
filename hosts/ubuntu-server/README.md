@@ -262,8 +262,16 @@ sudo systemctl enable --now joseph-backup.timer
 systemctl list-timers joseph-backup.timer
 ```
 
-## Optional workstation extras
+## Workstation apps and VS Code
 
-Install the Proton apps on machines where you use a desktop. Use Pass for passwords and recovery, VPN for outbound workstation traffic, and Proton Mail or Bridge with Thunderbird. Proton Drive CLI is available for manual transfers. [Proton Pass for Linux](https://proton.me/support/set-up-proton-pass-linux) · [Proton VPN for Ubuntu](https://protonvpn.com/support/linux-vpn-debian-ubuntu) · [Proton Bridge for Linux](https://proton.me/support/bridge-for-linux) · [Proton Drive CLI](https://proton.me/support/drive-cli)
+The Ubuntu Home Manager profile installs GitHub CLI (`gh`), DuckDB, Proton Pass, Proton Mail, Proton Drive CLI, and code-server. Setup installs PostgreSQL and Proton VPN from APT. Sign in to the Proton apps as needed and connect Proton VPN from the GNOME desktop when you want it. [Proton VPN for Ubuntu](https://protonvpn.com/support/linux-vpn-debian-ubuntu) · [Proton Drive CLI](https://proton.me/support/drive-cli)
 
-DuckDB comes with the terminal profile. If a research project needs PostgreSQL, install Ubuntu's `postgresql` and `postgresql-client` packages. The backup script can include a database named `research` once that database exists and root creates `/etc/restic-joseph/include-research-db`.
+On an already configured server, apply these defaults from your Ubuntu checkout.
+
+```bash
+bash ~/dotfiles/hosts/ubuntu-server/server-setup.sh workstation
+```
+
+Open the HTTPS URL on port `9443` from a tailnet device. code-server runs as `joseph`, listens on loopback, and starts even when you're logged out. Use the generated password in `~/.config/code-server/config.yaml` at the login screen. [code-server access guide](https://coder.com/docs/code-server/guide)
+
+The backup script can include a PostgreSQL database named `research` once that database exists and root creates `/etc/restic-joseph/include-research-db`.

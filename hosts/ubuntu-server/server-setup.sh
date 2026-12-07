@@ -221,11 +221,26 @@ configure_cloud_credentials() {
   fi
 }
 
+publish_code_server() {
+  sudo loginctl enable-linger joseph
+  systemctl --user start code-server.service
+  publish_private "$1" 9443 http://127.0.0.1:8081
+}
+
+workstation() {
+  local dns
+  dns=$(tailnet_dns)
+  sudo /bin/bash "$host_dir/install-workstation-packages.sh"
+  home_profile
+  publish_code_server "$dns"
+}
+
 setup() {
   local dns forgejo_url
   backup_idle
   sudo -v
   sudo /bin/bash "$host_dir/install-services.sh" --replace-managed
+  sudo /bin/bash "$host_dir/install-workstation-packages.sh"
   mount_volume "$crucial_uuid" /mnt/crucial
   mount_volume "$linuxstorage_uuid" /mnt/linuxstorage
   home_profile
@@ -258,6 +273,7 @@ setup() {
   publish_private "$dns" 443 http://127.0.0.1:3000
   configure_nextcloud "$dns"
   publish_private "$dns" 8443 http://127.0.0.1:8080
+  publish_code_server "$dns"
 
   mkdir -p "$HOME/github"
   configure_cloud_credentials
@@ -328,8 +344,9 @@ grep -Eq '^ID="?ubuntu"?$' /etc/os-release || die 'Run on Ubuntu.'
 case "${1:-status}" in
   status) status ;;
   setup) setup ;;
+  workstation) workstation ;;
   backup) backup_idle; sudo systemctl start --no-block joseph-backup.service ;;
   enable-timer) enable_timer ;;
   recover) recover "${@:2}" ;;
-  *) die "Usage: $0 {status|setup|backup|enable-timer|recover [b2|local] [snapshot]}" ;;
+  *) die "Usage: $0 {status|setup|workstation|backup|enable-timer|recover [b2|local] [snapshot]}" ;;
 esac
