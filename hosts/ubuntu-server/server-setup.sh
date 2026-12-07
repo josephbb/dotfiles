@@ -129,20 +129,21 @@ configure_firewall() {
 }
 
 publish_private() {
-  local dns=$1 port=$2 upstream=$3 endpoint
+  local dns=$1 port=$2 upstream=$3 legacy_upstream=${4:-} endpoint
   endpoint=$(tailscale serve status --json | python3 -c '
 import json, sys
-host_port, target = sys.argv[1:]
+host_port, target, legacy_target = sys.argv[1:]
 status = json.loads(sys.stdin.read() or "{}") or {}
 if (status.get("AllowFunnel") or {}).get(host_port):
     sys.exit(f"Funnel is enabled on {host_port}. Review whether it should be public.")
 server = (status.get("Web") or {}).get(host_port) or {}
 handler = (server.get("Handlers") or {}).get("/")
-if handler and handler.get("Proxy") != target:
+current = handler.get("Proxy") if handler else None
+if handler and current != target and (not legacy_target or current != legacy_target):
     sys.exit(f"The existing Serve mapping at {host_port}/ uses a different backend.")
-print("ready" if handler else "add")
-' "$dns:$port" "$upstream")
-  if [[ "$endpoint" = add ]]; then
+print("ready" if current == target else "update")
+' "$dns:$port" "$upstream" "$legacy_upstream")
+  if [[ "$endpoint" = update ]]; then
     sudo tailscale serve --bg --https="$port" "$upstream"
   fi
   printf 'Private endpoint: https://%s:%s/\n' "$dns" "$port"
@@ -199,6 +200,36 @@ print("yes" if json.load(sys.stdin)["installed"] else "no")
   "${occ[@]}" config:system:set overwritehost --value="$host_port"
   "${occ[@]}" config:system:set overwriteprotocol --value=https
   "${occ[@]}" config:system:set overwrite.cli.url --value="https://$host_port"
+}
+
+publish_nextcloud() {
+  local dns=$1 path headers
+  local proxy=http://127.0.0.1:8082
+  local -a probe=(curl --noproxy '*' -fsS --retry 5 --retry-connrefused --retry-delay 1
+    --max-time 5 -H "Host: $dns:8443")
+  sudo loginctl enable-linger joseph
+  systemctl --user start nextcloud-proxy.service
+  for path in caldav carddav; do
+    headers=$("${probe[@]}" -D - -o /dev/null "$proxy/.well-known/$path")
+    headers=${headers//$'\r'/}
+    grep -Fxiq "Location: https://$dns:8443/remote.php/dav/" <<< "$headers" ||
+      die "Unexpected $path redirect from the Nextcloud proxy."
+    grep -Fxiq 'Strict-Transport-Security: max-age=15552000' <<< "$headers" ||
+      die 'The Nextcloud proxy did not return the HSTS header.'
+  done
+  "${probe[@]}" "$proxy/status.php" | python3 -c '
+import json, sys
+if not json.load(sys.stdin).get("installed"):
+    sys.exit("The proxy could not reach the installed Nextcloud instance.")
+'
+  publish_private "$dns" 8443 "$proxy" http://127.0.0.1:8080
+}
+
+nextcloud_proxy() {
+  local dns
+  dns=$(tailnet_dns)
+  home_profile
+  publish_nextcloud "$dns"
 }
 
 configure_cloud_credentials() {
@@ -272,7 +303,7 @@ setup() {
   fi
   publish_private "$dns" 443 http://127.0.0.1:3000
   configure_nextcloud "$dns"
-  publish_private "$dns" 8443 http://127.0.0.1:8080
+  publish_nextcloud "$dns"
   publish_code_server "$dns"
 
   mkdir -p "$HOME/github"
@@ -344,9 +375,10 @@ grep -Eq '^ID="?ubuntu"?$' /etc/os-release || die 'Run on Ubuntu.'
 case "${1:-status}" in
   status) status ;;
   setup) setup ;;
+  nextcloud-proxy) nextcloud_proxy ;;
   workstation) workstation ;;
   backup) backup_idle; sudo systemctl start --no-block joseph-backup.service ;;
   enable-timer) enable_timer ;;
   recover) recover "${@:2}" ;;
-  *) die "Usage: $0 {status|setup|workstation|backup|enable-timer|recover [b2|local] [snapshot]}" ;;
+  *) die "Usage: $0 {status|setup|nextcloud-proxy|workstation|backup|enable-timer|recover [b2|local] [snapshot]}" ;;
 esac

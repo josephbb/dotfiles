@@ -49,6 +49,14 @@ in
   ];
 
   systemd.user.startServices = "sd-switch";
+  systemd.user.services.nextcloud-proxy = {
+    Unit.Description = "Nextcloud reverse proxy";
+    Service = {
+      ExecStart = "${pkgs.caddy}/bin/caddy run --config ${./nextcloud.Caddyfile} --adapter caddyfile";
+      Restart = "on-failure";
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
   systemd.user.services.code-server = {
     Unit.Description = "VS Code in the browser";
     Service = {

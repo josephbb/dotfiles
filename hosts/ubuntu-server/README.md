@@ -165,7 +165,7 @@ sudo nextcloud.manual-install joseph "$password"
 BASH
 ```
 
-Give Nextcloud its own HTTPS port on the same tailnet hostname. Sign in from your browser and use this address in the Nextcloud sync client.
+Give Nextcloud its own HTTPS port on the same tailnet hostname. The setup uses a loopback Caddy proxy to add HSTS and send CalDAV and CardDAV discovery to the HTTPS DAV endpoint. Sign in from your browser and use this address in the Nextcloud sync client. [Nextcloud reverse proxy guide](https://docs.nextcloud.com/server/stable/admin_manual/configuration_server/reverse_proxy_configuration.html)
 
 ```bash
 (
@@ -177,11 +177,13 @@ Give Nextcloud its own HTTPS port on the same tailnet hostname. Sign in from you
   sudo nextcloud.occ config:system:set overwritehost --value="$dns:8443"
   sudo nextcloud.occ config:system:set overwriteprotocol --value=https
   sudo nextcloud.occ config:system:set overwrite.cli.url --value="https://$dns:8443"
-  sudo tailscale serve --bg --https=8443 http://127.0.0.1:8080
+  bash "$HOME/dotfiles/hosts/ubuntu-server/server-setup.sh" nextcloud-proxy
   tailscale serve status
   printf 'Nextcloud is at https://%s:8443/\n' "$dns"
 )
 ```
+
+On an existing Nextcloud setup, run the `nextcloud-proxy` command by itself to switch port `8443` to the new proxy after the local checks pass. Its HTTPS URL stays the same.
 
 ## Backblaze B2 and failure alerts
 

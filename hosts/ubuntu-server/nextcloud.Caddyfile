@@ -1,0 +1,19 @@
+{
+	admin off
+	servers {
+		trusted_proxies static 127.0.0.1/32
+		trusted_proxies_strict
+	}
+}
+
+http://:8082 {
+	bind 127.0.0.1
+	header >Strict-Transport-Security "max-age=15552000"
+
+	@dav path /.well-known/caldav /.well-known/caldav/ /.well-known/carddav /.well-known/carddav/
+	redir @dav https://{hostport}/remote.php/dav/ 301
+
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Forwarded-Proto https
+	}
+}
