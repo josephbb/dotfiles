@@ -238,6 +238,7 @@ setup() {
     dns=$(tailnet_dns)
   fi
   configure_firewall
+  sudo /bin/bash "$host_dir/configure-ssh.sh"
 
   if sudo test -s /etc/forgejo/app.ini; then
     forgejo_url=$(sudo awk '

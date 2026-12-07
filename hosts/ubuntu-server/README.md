@@ -4,14 +4,14 @@ The `ubuntu-server` Home Manager profile applies Joseph's tmux, Bash and Zsh, Gi
 
 ## Guided setup
 
-After installing Ubuntu, create the `joseph` user with sudo access and clone this branch from GitHub at `~/dotfiles`. Run the setup interactively as `joseph`. Keep a second SSH session open when applying UFW.
+After installing Ubuntu, create the `joseph` user with sudo access and clone this branch from GitHub at `~/dotfiles`. Install your SSH public key in `~/.ssh/authorized_keys` and test a key login before running setup. Run the setup interactively as `joseph` and keep a second SSH session open while applying the access settings.
 
 ```bash
 bash ~/dotfiles/hosts/ubuntu-server/server-setup.sh status
 bash ~/dotfiles/hosts/ubuntu-server/server-setup.sh setup
 ```
 
-`setup` installs the packages and units, checks the Crucial and LinuxStorage UUIDs, writes missing mount entries, and applies Home Manager. It signs into Tailscale if needed, adds the SSH firewall rules, configures Forgejo and Nextcloud, publishes their private Serve endpoints, and configures restic. Existing service accounts, app data, and root-owned backup credentials are reused. Prior copies of updated service files are saved under `/var/backups/joseph-setup`. Run `setup` again after an interrupted sign-in or installation.
+`setup` installs the packages and units, checks the Crucial and LinuxStorage UUIDs, writes missing mount entries, and applies Home Manager. It signs into Tailscale if needed, configures key-only SSH for the LAN and tailnet, configures Forgejo and Nextcloud, publishes their private Serve endpoints, and configures restic. Existing service accounts, app data, and root-owned backup credentials are reused. Prior copies of updated service files are saved under `/var/backups/joseph-setup`. Run `setup` again after an interrupted sign-in or installation.
 
 The prompts that remain are Tailscale sign-in or HTTPS approval, UFW activation, initial Forgejo and Nextcloud accounts, and backup credentials when missing. Enable MagicDNS and HTTPS for the tailnet if prompted. The mount UUIDs belong to this workstation. For replacement disks, update the host's storage configuration before enabling the backup job.
 
@@ -134,6 +134,12 @@ sudo ufw allow in on tailscale0 to any port 22 proto tcp
 sudo ufw default deny incoming
 sudo ufw enable
 sudo ufw status verbose
+```
+
+On an existing Ubuntu installation, use the SSH helper to apply key-only authentication. Keep the current session open and test fresh connections from the Mac over both Tailscale and the LAN. The script validates the effective OpenSSH configuration before any reload. [Ubuntu OpenSSH guide](https://ubuntu.com/server/docs/how-to/security/openssh-server/)
+
+```bash
+sudo /bin/bash ~/dotfiles/hosts/ubuntu-server/configure-ssh.sh
 ```
 
 ## Forgejo and Nextcloud
