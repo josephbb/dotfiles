@@ -18,6 +18,7 @@
   ]
   ++ lib.optionals (features.research.enabled or true) [
     ./research.nix
+    ./research-ties.nix
   ];
 
   home.username = username;

@@ -1,5 +1,5 @@
 {
-  description = "Joseph's macOS machine config (nix-darwin + home-manager)";
+  description = "Joseph's macOS and Ubuntu dotfiles";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -58,6 +58,15 @@
       darwinConfigurations = {
         macbook = mkDarwin "macbook";
         JoesMacbookAir = mkDarwin "JoesMacbookAir";
+      };
+
+      homeConfigurations.ubuntu-server = home-manager.lib.homeManagerConfiguration {
+        pkgs = nixpkgs.legacyPackages.x86_64-linux;
+        extraSpecialArgs = { inherit agenix; };
+        modules = [
+          agenix.homeManagerModules.default
+          ./hosts/ubuntu-server/home.nix
+        ];
       };
 
       # Project starters: nix flake new -t ~/dotfiles#<name> ~/Projects/...

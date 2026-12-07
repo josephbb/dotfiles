@@ -1,0 +1,184 @@
+# Ubuntu workstation and services
+
+The `ubuntu-server` Home Manager profile applies Joseph's tmux, Bash and Zsh, Git, SSH client and agenix settings with `rebuild`. The committed flake and lockfile live on GitHub. Ubuntu owns system packages and units. Run the following phases on the upgraded 26.04 LTS workstation.
+
+## Terminal, GitHub and agenix
+
+From Ubuntu, check the terminal database for your user and for sudo.
+
+```bash
+sudo apt-get install -y ncurses-term
+infocmp xterm-ghostty >/dev/null
+sudo infocmp xterm-ghostty >/dev/null
+```
+
+When either Ghostty check fails, copy the definition from the Mac and compile it system-wide. Run this on the Mac from Ghostty. [Ghostty terminfo](https://ghostty.org/docs/help/terminfo)
+
+```bash
+(
+  set -e
+  termfile=$(mktemp)
+  trap 'rm -f -- "$termfile"' EXIT
+  infocmp -x xterm-ghostty > "$termfile"
+  scp "$termfile" joseph@192.168.1.169:ghostty.terminfo.txt
+  TERM=xterm-256color ssh -t joseph@192.168.1.169 \
+    'sudo tic -x -o /etc/terminfo "$HOME/ghostty.terminfo.txt" &&
+     sudo infocmp xterm-ghostty >/dev/null &&
+     rm -- "$HOME/ghostty.terminfo.txt"'
+)
+```
+
+Use a separate SSH deploy key for the server's private GitHub checkout. Generate it on Ubuntu and add the displayed public key in the GitHub repository's **Settings → Deploy keys**. Leave write access disabled. GitHub then stays available for rebuilds when Forgejo is offline. [GitHub deploy keys](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys)
+
+```bash
+install -d -m 700 ~/.ssh
+ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_dotfiles -C 'ubuntu-server dotfiles deploy'
+/bin/cat ~/.ssh/id_ed25519_dotfiles.pub
+```
+
+Add the following entry to `~/.ssh/config.local` on Ubuntu, creating the file if needed. Home Manager includes it after the first activation.
+
+```ssh-config
+Host github-dotfiles
+  HostName github.com
+  User git
+  IdentityFile ~/.ssh/id_ed25519_dotfiles
+  IdentitiesOnly yes
+```
+
+Fetch and apply the branch once it is on GitHub. The first fetch explicitly reads the SSH client config you just created.
+
+```bash
+git -C ~/dotfiles remote add github git@github-dotfiles:josephbb/dotfiles.git
+GIT_SSH_COMMAND="ssh -F $HOME/.ssh/config.local" \
+  git -C ~/dotfiles fetch github ubuntu-server
+git -C ~/dotfiles merge --ff-only github/ubuntu-server
+git -C ~/dotfiles branch --set-upstream-to=github/ubuntu-server
+home-manager switch -b before-server-profile --flake "$HOME/dotfiles#ubuntu-server"
+tmux -V
+git config --get alias.st
+bash -ic 'alias ll g rebuild'
+```
+
+After that, the server can update in place with `git -C ~/dotfiles pull --ff-only` and `rebuild`.
+
+For user credentials, give the Ubuntu profile its own age identity. Store the off-server recovery identity in Proton Pass or another recovery location. Encrypt any user secret to both recipient public keys before adding its ciphertext to GitHub. Add the secret's `age.secrets.<name>.file` declaration to `home.nix` when the encrypted file exists. [agenix Home Manager setup](https://github.com/ryantm/agenix#home-manager)
+
+```bash
+install -d -m 700 ~/.config/agenix
+ssh-keygen -t ed25519 -N '' -f ~/.config/agenix/identity -C 'ubuntu-server agenix'
+/bin/cat ~/.config/agenix/identity.pub
+```
+
+Add the Ubuntu and recovery public keys as recipients for the new file in `secrets.nix`. From the repo root, run `agenix -e secrets/ubuntu-example.age` once those recipients are in the rule. Commit the encrypted file and the corresponding `age.secrets.example.file = ../../secrets/ubuntu-example.age;` in `home.nix`. Keep the two private identities with their respective owners.
+
+For system services, keep the installed files under root ownership with mode `0600` or stricter. Store recovery copies of the B2 application key, restic password and age recovery identity off-server. An encrypted file can be tracked in the repo and decrypted by an administrator directly into a restricted service file.
+
+## System packages, firewall and Crucial mount
+
+Run on Ubuntu. The installer adds signed Tailscale packages, a signature-verified Forgejo binary and the backup units. [Tailscale 26.04 packages](https://pkgs.tailscale.com/stable/#ubuntu-resolute) · [Forgejo download and signature](https://forgejo.org/download/)
+
+```bash
+sudo /bin/bash ~/dotfiles/hosts/ubuntu-server/install-services.sh
+sudo tailscale up
+tailscale status
+findmnt --mountpoint /mnt/crucial -o SOURCE,UUID,TARGET,FSTYPE,OPTIONS
+findmnt --fstab --evaluate --mountpoint /mnt/crucial
+ip -4 route show scope link
+sudo ufw status verbose
+```
+
+Keep the existing UUID-backed `/mnt/crucial` entry and its verified upgrade backup. Confirm the LAN is `192.168.1.0/24` and SSH is on port 22 before applying this firewall block. Keep the current session open and test a new SSH login from the Mac after enabling it. In Tailscale, allow this server's TCP 22, 443 and 8443 only to the intended users or devices. [Ubuntu firewall guide](https://ubuntu.com/server/docs/how-to/security/firewalls/) · [Tailscale access controls](https://tailscale.com/docs/features/access-control)
+
+```bash
+sudo ufw allow from 192.168.1.0/24 to any port 22 proto tcp
+sudo ufw allow in on tailscale0 to any port 22 proto tcp
+sudo ufw default deny incoming
+sudo ufw enable
+sudo ufw status verbose
+```
+
+## Forgejo and Nextcloud
+
+The Forgejo setup generates the SQLite database and a temporary password for `joseph`. Sign in, set a new password, and add your Git SSH key in Forgejo settings. Forgejo listens on loopback and Tailscale serves it over HTTPS. [Forgejo binary installation](https://forgejo.org/docs/latest/admin/installation/binary/) · [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)
+
+```bash
+sudo /bin/bash ~/dotfiles/hosts/ubuntu-server/configure-forgejo.sh
+sudo tailscale serve --bg --https=443 http://127.0.0.1:3000
+```
+
+Use the official Nextcloud snap on Ubuntu. The firewall and tailnet policy above should be active before installing. Keep its default data directory so the backup export includes uploaded documents. Set the admin password interactively. [Nextcloud snap configuration](https://github.com/nextcloud-snap/nextcloud-snap)
+
+```bash
+sudo snap install nextcloud
+sudo snap set nextcloud ports.http=8080
+/bin/bash <<'BASH'
+set -euo pipefail
+read -r -s -p 'New Nextcloud admin password: ' password </dev/tty
+printf '\n'
+test -n "$password"
+sudo nextcloud.manual-install joseph "$password"
+BASH
+```
+
+Give Nextcloud its own HTTPS port on the same tailnet hostname. Sign in from your browser and use this address in the Nextcloud sync client.
+
+```bash
+(
+  set -eo pipefail
+  dns=$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
+  test -n "$dns"
+  sudo nextcloud.occ config:system:set trusted_domains 1 --value="$dns:8443"
+  sudo nextcloud.occ config:system:set trusted_proxies 0 --value=127.0.0.1
+  sudo nextcloud.occ config:system:set overwritehost --value="$dns:8443"
+  sudo nextcloud.occ config:system:set overwriteprotocol --value=https
+  sudo nextcloud.occ config:system:set overwrite.cli.url --value="https://$dns:8443"
+  sudo tailscale serve --bg --https=8443 http://127.0.0.1:8080
+  tailscale serve status
+  printf 'Nextcloud is at https://%s:8443/\n' "$dns"
+)
+```
+
+## Backblaze B2 and failure alerts
+
+Create a private Backblaze B2 bucket and a bucket-scoped application key with read and write access. Use its S3-compatible endpoint. Create a daily Healthchecks.io check with a notification destination and an interval that allows for backup duration. Keep the ping URL private. [restic with B2](https://restic.readthedocs.io/en/stable/030_preparing_a_new_repo.html#backblaze-b2) · [Healthchecks failure signals](https://healthchecks.io/docs/signaling_failures/)
+
+Run on Ubuntu. Supply a repository URL such as `s3:https://s3.us-west-004.backblazeb2.com/YOUR-BUCKET/joseph-workstation`, your actual B2 region, and the new application key. The script records the volume currently serving `~/github`, which is the Sabrent root filesystem at the time of setup. If you move the repos to another volume, update the recorded UUID and reload systemd.
+
+```bash
+sudo /bin/bash ~/dotfiles/hosts/ubuntu-server/configure-backup.sh
+sudo systemctl start joseph-backup.service
+sudo /usr/local/sbin/joseph-restic snapshots --tag joseph-server
+```
+
+If repository initialization fails after the credential files are written, review those files with `sudoedit`, then retry `sudo /usr/local/sbin/joseph-restic init`. For an existing repository, confirm the password and access with `snapshots` first.
+
+Test an off-site restore before enabling the timer. Put a test file in Nextcloud before the first backup to exercise the document restore. The scratch restore includes a Forgejo SQLite integrity check and the Nextcloud export. A full Nextcloud application import belongs on a separate test instance because `nextcloud.import` replaces the target data. [Nextcloud export and import](https://github.com/nextcloud-snap/nextcloud-snap/wiki/Export-and-Import)
+
+```bash
+(
+  set -e
+  restore_dir=$(sudo mktemp -d /var/tmp/joseph-restore.XXXXXXXX)
+  sudo /usr/local/sbin/joseph-restic restore latest --host "$(hostname)" --tag joseph-server \
+    --target "$restore_dir" --include /var/backups/joseph-server/forgejo.tar \
+    --include /var/snap/nextcloud/common/backups
+  sudo tar -xpf "$restore_dir/var/backups/joseph-server/forgejo.tar" -C "$restore_dir"
+  integrity=$(sudo sqlite3 -readonly "$restore_dir/var/lib/forgejo/data/forgejo.db" 'PRAGMA integrity_check;')
+  test "$integrity" = ok
+  sudo find "$restore_dir/var/snap/nextcloud/common/backups" -maxdepth 3 -type f | head -n 30
+  printf 'Forgejo SQLite verified. Review the restored Nextcloud export at %s\n' "$restore_dir"
+)
+```
+
+After checking the restore and confirming the Healthchecks notification channel, enable the nightly timer.
+
+```bash
+sudo systemctl enable --now joseph-backup.timer
+systemctl list-timers joseph-backup.timer
+```
+
+## Optional workstation extras
+
+Install the Proton apps on machines where you use a desktop. Use Pass for passwords and recovery, VPN for outbound workstation traffic, and Proton Mail or Bridge with Thunderbird. Proton Drive CLI is available for manual transfers. [Proton Pass for Linux](https://proton.me/support/set-up-proton-pass-linux) · [Proton VPN for Ubuntu](https://protonvpn.com/support/linux-vpn-debian-ubuntu) · [Proton Bridge for Linux](https://proton.me/support/bridge-for-linux) · [Proton Drive CLI](https://proton.me/support/drive-cli)
+
+DuckDB comes with the terminal profile. If a research project needs PostgreSQL, install Ubuntu's `postgresql` and `postgresql-client` packages. The backup script can include a database named `research` once that database exists and root creates `/etc/restic-joseph/include-research-db`.

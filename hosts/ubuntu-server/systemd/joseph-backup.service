@@ -1,0 +1,9 @@
+[Unit]
+Description=Back up Joseph's projects and services off-site
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/home/joseph/github
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/joseph-server-backup
