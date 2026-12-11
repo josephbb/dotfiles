@@ -12,6 +12,8 @@ bookstack_archive_new=
 resume_bookstack=0
 bookstack_installed=0
 bookstack_status=0
+smart_home_status=0
+smart_home_saved=0
 declare -a bookstack_compose=(docker compose --project-name bookstack
   --project-directory /opt/bookstack --file /opt/bookstack/compose.yaml)
 ping_url=$(cat "$cfg/healthchecks-url")
@@ -158,6 +160,14 @@ if ! bookstack_backup; then
   echo 'BookStack backup preparation failed; continuing with the existing backup set.' >&2
 fi
 
+if [[ -f /opt/smart-home/compose.yaml ]]; then
+  if /usr/local/sbin/joseph-smart-home-backup "$stage/smart-home.tar"; then
+    smart_home_saved=1
+  else
+    smart_home_status=1
+  fi
+fi
+
 export_marker=$(mktemp "$stage/nextcloud-export-start.XXXXXXXX")
 /snap/bin/nextcloud.export
 nextcloud_exports=/var/snap/nextcloud/common/backups
@@ -172,6 +182,7 @@ nextcloud_export=${exports[0]}
 
 files=(/home/joseph /etc/fstab /etc/ssh/sshd_config "$stage/forgejo.tar" "$nextcloud_export")
 if (( bookstack_installed && bookstack_status == 0 )); then files+=("$stage/bookstack.tar"); fi
+if (( smart_home_saved )); then files+=("$stage/smart-home.tar"); fi
 if [[ -d /etc/ssh/sshd_config.d ]]; then files+=(/etc/ssh/sshd_config.d); fi
 if [[ -d /etc/ufw ]]; then files+=(/etc/ufw); fi
 if [[ "$projects" != /home/joseph/github ]]; then files+=("$projects"); fi
@@ -212,6 +223,10 @@ echo "Backing up to Backblaze B2."
 /usr/local/sbin/joseph-restic "${backup_args[@]}" || cloud_status=$?
 if (( local_status != 0 || cloud_status != 0 )); then
   printf 'Backup failed (local status %s, B2 status %s).\n' "$local_status" "$cloud_status" >&2
+  exit 1
+fi
+if (( smart_home_status != 0 )); then
+  echo "Home Assistant or AdGuard Home backup failed." >&2
   exit 1
 fi
 if (( bookstack_status != 0 )); then

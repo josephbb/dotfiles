@@ -35,6 +35,7 @@ install_managed_file() {
 
 if [[ "${1:-}" == --update-backup-script ]]; then
   install_managed_file "$host_dir/backup/joseph-server-backup" /usr/local/sbin/joseph-server-backup 0700
+  install_managed_file "$host_dir/smart-home/backup.sh" /usr/local/sbin/joseph-smart-home-backup 0700
   exit 0
 fi
 
@@ -74,6 +75,7 @@ for unit in forgejo.service joseph-backup.service joseph-backup.timer; do
 done
 install_managed_file "$host_dir/backup/joseph-restic" /usr/local/sbin/joseph-restic 0700
 install_managed_file "$host_dir/backup/joseph-server-backup" /usr/local/sbin/joseph-server-backup 0700
+install_managed_file "$host_dir/smart-home/backup.sh" /usr/local/sbin/joseph-smart-home-backup 0700
 systemctl daemon-reload
 
 printf '%s\n' 'Packages and systemd units installed.' \

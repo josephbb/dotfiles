@@ -284,6 +284,10 @@ Open the HTTPS URL on port `9443` from a tailnet device. code-server runs as `jo
 
 The backup script can include a PostgreSQL database named `research` once that database exists and root creates `/etc/restic-joseph/include-research-db`.
 
+## Optional Home Assistant and AdGuard Home
+
+Run `bash ~/dotfiles/hosts/ubuntu-server/server-setup.sh smart-home` as `joseph` on Ubuntu. [Setup, login, DNS rollout, and recovery](smart-home/README.md)
+
 ## Optional BookStack
 
 Run the following command as `joseph` on Ubuntu. It installs BookStack and MariaDB, adds BookStack to the existing nightly backup job, and verifies the private HTTPS endpoint on port 11443. [BookStack login, maintenance, and recovery](bookstack/README.md)

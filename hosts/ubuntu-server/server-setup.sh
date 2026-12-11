@@ -296,6 +296,21 @@ if not isinstance(data, dict) or not all(data.get(name) is True for name in ("da
   printf 'BookStack is ready at %s/login\n' "$url"
 }
 
+smart_home() {
+  local dns
+  dns=$(tailnet_dns)
+  private_endpoint_state "$dns" 12443 http://127.0.0.1:8123 >/dev/null
+  private_endpoint_state "$dns" 13443 http://127.0.0.1:8092 >/dev/null
+  sudo -v
+  backup_idle
+  sudo /bin/bash "$host_dir/install-services.sh" --update-backup-script
+  sudo /bin/bash "$host_dir/smart-home/setup.sh"
+  publish_private "$dns" 12443 http://127.0.0.1:8123
+  publish_private "$dns" 13443 http://127.0.0.1:8092
+  curl --noproxy '*' -fsS --max-time 10 -o /dev/null "https://$dns:12443/"
+  curl --noproxy '*' -fsS --max-time 10 -o /dev/null "https://$dns:13443/"
+}
+
 jenkins() (
   local keyring=/etc/apt/keyrings/jenkins-keyring.asc
   local repository=/etc/apt/sources.list.d/jenkins.list
@@ -654,9 +669,10 @@ case "${1:-status}" in
   workstation) workstation ;;
   jenkins) jenkins ;;
   bookstack) bookstack ;;
+  smart-home) smart_home ;;
   backup) backup_idle; sudo systemctl start --no-block joseph-backup.service ;;
   enable-timer) enable_timer ;;
   verify-restores) verify_restores ;;
   recover) recover "${@:2}" ;;
-  *) die "Usage: $0 {status|setup|nextcloud-proxy|workstation|jenkins|bookstack|backup|verify-restores|enable-timer|recover [b2|local] [snapshot]}" ;;
+  *) die "Usage: $0 {status|setup|nextcloud-proxy|workstation|jenkins|bookstack|smart-home|backup|verify-restores|enable-timer|recover [b2|local] [snapshot]}" ;;
 esac

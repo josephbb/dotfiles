@@ -1,0 +1,23 @@
+services:
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:2026.12.2
+    container_name: homeassistant
+    network_mode: host
+    environment:
+      TZ: America/New_York
+    volumes:
+      - /var/lib/homeassistant:/config
+    restart: unless-stopped
+    stop_grace_period: 90s
+
+  adguardhome:
+    image: adguard/adguardhome:v1.0.2
+    container_name: adguardhome
+    ports:
+      - "127.0.0.1:8092:3000/tcp"
+      - "${ADGUARD_DNS_IP}:53:53/tcp"
+      - "${ADGUARD_DNS_IP}:53:53/udp"
+    volumes:
+      - /var/lib/adguardhome/work:/opt/adguardhome/work
+      - /var/lib/adguardhome/conf:/opt/adguardhome/conf
+    restart: unless-stopped
