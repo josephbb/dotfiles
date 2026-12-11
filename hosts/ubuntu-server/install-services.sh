@@ -9,12 +9,35 @@ fi
 replace_managed=false
 case "${1:-}" in
   '') ;;
-  --replace-managed) replace_managed=true ;;
-  *) echo "Usage: install-services.sh [--replace-managed]" >&2; exit 2 ;;
+  --replace-managed|--update-backup-script) replace_managed=true ;;
+  *) echo "Usage: install-services.sh [--replace-managed|--update-backup-script]" >&2; exit 2 ;;
 esac
 
 host_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 grep -Eq '^ID="?ubuntu"?$' /etc/os-release
+
+install_managed_file() {
+  local source=$1 destination=$2 mode=$3
+  local previous
+  if [[ -e "$destination" || -L "$destination" ]]; then
+    if cmp -s -- "$source" "$destination"; then return; fi
+    if ! "$replace_managed" || [[ ! -f "$destination" || -L "$destination" ]]; then
+      printf 'Review the existing file before replacing it: %s\n' "$destination" >&2
+      exit 1
+    fi
+    install -d -m 0700 /var/backups/joseph-setup
+    previous=$(mktemp "/var/backups/joseph-setup/${destination##*/}.XXXXXXXX")
+    install -m 0600 -- "$destination" "$previous"
+    printf 'Saved previous %s to %s\n' "$destination" "$previous"
+  fi
+  install -m "$mode" -- "$source" "$destination"
+}
+
+if [[ "${1:-}" == --update-backup-script ]]; then
+  install_managed_file "$host_dir/backup/joseph-server-backup" /usr/local/sbin/joseph-server-backup 0700
+  exit 0
+fi
+
 case "$(dpkg --print-architecture)" in
   amd64) forgejo_arch=amd64 ;;
   arm64) forgejo_arch=arm64 ;;
@@ -45,23 +68,6 @@ if [[ ! -e "$forgejo" && ! -L "$forgejo" ]]; then
   install -m 0755 "$stage/$asset" "$forgejo"
 fi
 "$forgejo" --version
-
-install_managed_file() {
-  local source=$1 destination=$2 mode=$3
-  local previous
-  if [[ -e "$destination" || -L "$destination" ]]; then
-    if cmp -s -- "$source" "$destination"; then return; fi
-    if ! "$replace_managed" || [[ ! -f "$destination" || -L "$destination" ]]; then
-      printf 'Review the existing file before replacing it: %s\n' "$destination" >&2
-      exit 1
-    fi
-    install -d -m 0700 /var/backups/joseph-setup
-    previous=$(mktemp "/var/backups/joseph-setup/${destination##*/}.XXXXXXXX")
-    install -m 0600 -- "$destination" "$previous"
-    printf 'Saved previous %s to %s\n' "$destination" "$previous"
-  fi
-  install -m "$mode" -- "$source" "$destination"
-}
 
 for unit in forgejo.service joseph-backup.service joseph-backup.timer; do
   install_managed_file "$host_dir/systemd/$unit" "/etc/systemd/system/$unit" 0644

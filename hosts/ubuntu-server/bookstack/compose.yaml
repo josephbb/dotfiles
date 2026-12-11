@@ -1,0 +1,38 @@
+services:
+  db:
+    image: lscr.io/linuxserver/mariadb:11.8.10-r0-ls244
+    container_name: bookstack-db
+    env_file:
+      - /etc/bookstack/mariadb.env
+    environment:
+      PUID: "${PUID}"
+      PGID: "${PGID}"
+      TZ: "${TZ}"
+    volumes:
+      - /var/lib/bookstack/mariadb-config:/config
+    restart: unless-stopped
+    networks:
+      - bookstack
+
+  bookstack:
+    image: lscr.io/linuxserver/bookstack:v26.12-ls304
+    container_name: bookstack
+    env_file:
+      - /etc/bookstack/bookstack.env
+    environment:
+      PUID: "${PUID}"
+      PGID: "${PGID}"
+      TZ: "${TZ}"
+    volumes:
+      - /var/lib/bookstack/bookstack-config:/config
+    ports:
+      - "127.0.0.1:8091:80"
+    depends_on:
+      - db
+    restart: unless-stopped
+    networks:
+      - bookstack
+
+networks:
+  bookstack:
+    name: bookstack

@@ -4,6 +4,16 @@ umask 077
 
 cfg=/etc/restic-joseph
 stage=/var/backups/joseph-server
+bookstack_marker=/var/lib/bookstack/setup-ready
+bookstack_root=/opt/bookstack
+bookstack_compose_file=$bookstack_root/compose.yaml
+bookstack_stage=
+bookstack_archive_new=
+resume_bookstack=0
+bookstack_installed=0
+bookstack_status=0
+declare -a bookstack_compose=(docker compose --project-name bookstack
+  --project-directory /opt/bookstack --file /opt/bookstack/compose.yaml)
 ping_url=$(cat "$cfg/healthchecks-url")
 [[ "$ping_url" =~ ^https://hc-ping\.com/[0-9a-fA-F-]+$ ]]
 resume_forgejo=0
@@ -12,6 +22,11 @@ finish() {
   local status=$?
   local callback=$ping_url
   if (( resume_forgejo )); then systemctl start forgejo || status=1; fi
+  if (( resume_bookstack )); then
+    timeout 40s "${bookstack_compose[@]}" start bookstack || status=1
+  fi
+  if [[ -n "$bookstack_stage" ]]; then rm -rf --one-file-system -- "$bookstack_stage" || status=1; fi
+  if [[ -n "$bookstack_archive_new" ]]; then rm -f -- "$bookstack_archive_new" || status=1; fi
   if [[ -n "$export_marker" ]]; then rm -f -- "$export_marker" || status=1; fi
   if (( status != 0 )); then callback+=/fail; fi
   printf 'url = "%s"\n' "$callback" | curl -fsS --retry 2 --max-time 10 --config - >/dev/null || status=1
@@ -27,6 +42,100 @@ test "$(findmnt -rn -T "$projects" -o UUID)" = "$project_uuid"
 test -s /var/lib/forgejo/data/forgejo.db
 test -s /etc/forgejo/app.ini
 install -d -m 700 "$stage"
+
+bookstack_timeout() {
+  local deadline=$1
+  shift
+  local remaining=$((deadline - SECONDS))
+  if (( remaining <= 0 )); then
+    echo 'BookStack backup exceeded its 180-second service pause limit.' >&2
+    return 124
+  fi
+  timeout "${remaining}s" "$@"
+}
+
+bookstack_backup_run() {
+  [[ -f "$bookstack_compose_file" && -s "$bookstack_root/.env" &&
+     -s /etc/bookstack/bookstack.env && -s /etc/bookstack/mariadb.env &&
+     -d /etc/bookstack &&
+     -d /var/lib/bookstack/bookstack-config ]] || {
+    echo 'BookStack is marked installed but a required managed file or data directory is missing.' >&2
+    return 1
+  }
+  command -v docker >/dev/null || { echo 'Docker is unavailable for the BookStack backup.' >&2; return 1; }
+  "${bookstack_compose[@]}" config --quiet || return 1
+  local running_services
+  running_services=$("${bookstack_compose[@]}" ps --status running --services) || return 1
+  grep -Fxq bookstack <<< "$running_services" || {
+    echo 'BookStack setup is marked installed, but its app service is not running.' >&2
+    return 1
+  }
+  grep -Fxq db <<< "$running_services" || {
+    echo 'BookStack setup is marked installed, but its database service is not running.' >&2
+    return 1
+  }
+
+  bookstack_stage=$(mktemp -d "$stage/bookstack.XXXXXXXX") || return 1
+  chmod 0700 "$bookstack_stage" || return 1
+  bookstack_archive_new=$stage/bookstack.tar.new
+  local deadline=$((SECONDS + 180))
+  # Mark before stopping so the EXIT/signal traps resume the service if stop is interrupted.
+  resume_bookstack=1
+  bookstack_timeout "$deadline" "${bookstack_compose[@]}" stop --timeout 20 bookstack || return 1
+
+  # The MariaDB service injects these variables; expand them only inside its container.
+  # shellcheck disable=SC2016
+  bookstack_timeout "$deadline" "${bookstack_compose[@]}" exec -T db sh -c '
+    set -eu
+    test "$MYSQL_DATABASE" = bookstack
+    test "$MYSQL_USER" = bookstack
+    export MYSQL_PWD="$MYSQL_PASSWORD"
+    exec mariadb-dump --single-transaction --triggers --no-tablespaces \
+      --databases "$MYSQL_DATABASE" --user="$MYSQL_USER"
+  ' > "$bookstack_stage/bookstack.sql.new" || return 1
+  test -s "$bookstack_stage/bookstack.sql.new" || return 1
+  grep -Eiq '^CREATE DATABASE' "$bookstack_stage/bookstack.sql.new" || return 1
+  grep -Eiq '^USE ' "$bookstack_stage/bookstack.sql.new" || return 1
+  mv -f -- "$bookstack_stage/bookstack.sql.new" "$bookstack_stage/bookstack.sql" || return 1
+
+  # Include app assets, Compose and credentials, and the logical SQL dump. Exclude
+  # /var/lib/bookstack/mariadb-config entirely: it contains the live database files.
+  bookstack_timeout "$deadline" tar --sort=name --acls --xattrs --numeric-owner \
+    -cpf "$bookstack_archive_new" -C / \
+    opt/bookstack/compose.yaml opt/bookstack/.env \
+    etc/bookstack \
+    var/lib/bookstack/bookstack-config \
+    -C "$bookstack_stage" bookstack.sql || return 1
+  test -s "$bookstack_archive_new" || return 1
+  mv -f -- "$bookstack_archive_new" "$stage/bookstack.tar" || return 1
+  bookstack_archive_new=
+
+  timeout 40s "${bookstack_compose[@]}" start bookstack || return 1
+  resume_bookstack=0
+  rm -rf --one-file-system -- "$bookstack_stage" || return 1
+  bookstack_stage=
+  printf 'BookStack SQL, assets, configuration, secrets, and Compose files staged.\n'
+}
+
+bookstack_backup() {
+  if [[ ! -e "$bookstack_marker" && ! -L "$bookstack_marker" ]]; then return 0; fi
+  bookstack_installed=1
+  [[ -f "$bookstack_marker" ]] || { echo 'BookStack setup marker is not a regular file.' >&2; return 1; }
+  local result
+  if bookstack_backup_run; then return 0; else result=$?; fi
+  if (( resume_bookstack )); then
+    timeout 40s "${bookstack_compose[@]}" start bookstack ||
+      echo 'BookStack app restart failed; the EXIT trap will retry.' >&2
+    if timeout 40s "${bookstack_compose[@]}" ps --status running --services | grep -Fxq bookstack; then
+      resume_bookstack=0
+    fi
+  fi
+  if [[ -n "$bookstack_stage" ]]; then rm -rf --one-file-system -- "$bookstack_stage" || true; fi
+  if [[ -n "$bookstack_archive_new" ]]; then rm -f -- "$bookstack_archive_new" || true; fi
+  bookstack_stage=
+  bookstack_archive_new=
+  return "$result"
+}
 
 if systemctl is-active --quiet forgejo; then
   resume_forgejo=1
@@ -44,6 +153,11 @@ if (( resume_forgejo )); then
   resume_forgejo=0
 fi
 
+if ! bookstack_backup; then
+  bookstack_status=1
+  echo 'BookStack backup preparation failed; continuing with the existing backup set.' >&2
+fi
+
 export_marker=$(mktemp "$stage/nextcloud-export-start.XXXXXXXX")
 /snap/bin/nextcloud.export
 nextcloud_exports=/var/snap/nextcloud/common/backups
@@ -57,6 +171,7 @@ fi
 nextcloud_export=${exports[0]}
 
 files=(/home/joseph /etc/fstab /etc/ssh/sshd_config "$stage/forgejo.tar" "$nextcloud_export")
+if (( bookstack_installed && bookstack_status == 0 )); then files+=("$stage/bookstack.tar"); fi
 if [[ -d /etc/ssh/sshd_config.d ]]; then files+=(/etc/ssh/sshd_config.d); fi
 if [[ -d /etc/ufw ]]; then files+=(/etc/ufw); fi
 if [[ "$projects" != /home/joseph/github ]]; then files+=("$projects"); fi
@@ -97,6 +212,10 @@ echo "Backing up to Backblaze B2."
 /usr/local/sbin/joseph-restic "${backup_args[@]}" || cloud_status=$?
 if (( local_status != 0 || cloud_status != 0 )); then
   printf 'Backup failed (local status %s, B2 status %s).\n' "$local_status" "$cloud_status" >&2
+  exit 1
+fi
+if (( bookstack_status != 0 )); then
+  echo 'Backup failed (BookStack backup status 1).' >&2
   exit 1
 fi
 rm -r --one-file-system -- "$nextcloud_export"

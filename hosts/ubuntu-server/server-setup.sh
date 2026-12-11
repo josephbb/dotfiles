@@ -4,6 +4,9 @@ set -euo pipefail
 host_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 dotfiles=$(cd -- "$host_dir/../.." && pwd -P)
 credentials=/etc/restic-joseph
+restore_status_dir=/var/lib/server-status/restores
+restore_tmp_root=/var/tmp
+restore_lock_dir="$HOME/.cache/server-status"
 crucial_uuid=04cc0429-f182-4483-982c-ac410a8e7662
 linuxstorage_uuid=d1798500-c15e-4005-8919-e6b1b9459a13
 
@@ -128,21 +131,29 @@ configure_firewall() {
   sudo ufw status verbose
 }
 
-publish_private() {
-  local dns=$1 port=$2 upstream=$3 legacy_upstream=${4:-} endpoint
-  endpoint=$(tailscale serve status --json | python3 -c '
+private_endpoint_state() {
+  tailscale serve status --json | python3 -c '
 import json, sys
 host_port, target, legacy_target = sys.argv[1:]
 status = json.loads(sys.stdin.read() or "{}") or {}
 if (status.get("AllowFunnel") or {}).get(host_port):
     sys.exit(f"Funnel is enabled on {host_port}. Review whether it should be public.")
+port = host_port.rsplit(":", 1)[1]
+listener = (status.get("TCP") or {}).get(port) or {}
+if listener and listener.get("HTTPS") is not True:
+    sys.exit(f"Another Tailscale listener uses port {port}.")
 server = (status.get("Web") or {}).get(host_port) or {}
 handler = (server.get("Handlers") or {}).get("/")
 current = handler.get("Proxy") if handler else None
 if handler and current != target and (not legacy_target or current != legacy_target):
     sys.exit(f"The existing Serve mapping at {host_port}/ uses a different backend.")
 print("ready" if current == target else "update")
-' "$dns:$port" "$upstream" "$legacy_upstream")
+' "$1:$2" "$3" "${4:-}"
+}
+
+publish_private() {
+  local dns=$1 port=$2 upstream=$3 endpoint
+  endpoint=$(private_endpoint_state "$@")
   if [[ "$endpoint" = update ]]; then
     sudo tailscale serve --bg --https="$port" "$upstream"
   fi
@@ -256,6 +267,33 @@ publish_code_server() {
   sudo loginctl enable-linger joseph
   systemctl --user start code-server.service
   publish_private "$1" 9443 http://127.0.0.1:8081
+}
+
+bookstack() {
+  local dns state upstream=http://127.0.0.1:8091
+  dns=$(tailnet_dns)
+  state=$(private_endpoint_state "$dns" 11443 "$upstream")
+  sudo -v
+  if [[ "$state" == ready ]] && ! sudo test -s /var/lib/bookstack/setup-ready; then
+    die 'Port 11443 already publishes the BookStack listener, but installation is incomplete. Review that existing Serve route before initializing BookStack.'
+  fi
+  backup_idle
+  sudo /bin/bash "$host_dir/install-services.sh" --update-backup-script
+  sudo /bin/bash "$host_dir/bookstack/setup.sh" "$dns"
+  sudo test -s /var/lib/bookstack/setup-ready
+  publish_private "$dns" 11443 "$upstream"
+  local url="https://$dns:11443"
+  local -a probe=(curl --noproxy '*' --silent --show-error --fail --retry 5
+    --retry-connrefused --retry-delay 2 --max-time 10)
+  "${probe[@]}" "$url/status" | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+if not isinstance(data, dict) or not all(data.get(name) is True for name in ("database", "cache", "session")):
+    sys.exit("BookStack reported an unhealthy database, cache, or session.")
+'
+  [[ "$("${probe[@]}" --output /dev/null --write-out '%{http_code}' "$url/login")" == 200 ]] ||
+    die 'The private BookStack login page did not return HTTP 200.'
+  printf 'BookStack is ready at %s/login\n' "$url"
 }
 
 jenkins() (
@@ -411,22 +449,200 @@ recover() {
 }
 
 enable_timer() {
-  local test_dir
-  local -a repositories=(b2)
-  backup_idle
-  if sudo test -s "$credentials/local-password"; then repositories+=(local); fi
-  (
-    test_dir=$(sudo mktemp -d /var/tmp/joseph-restore-check.XXXXXXXX)
-    trap 'sudo rm -r --one-file-system -- "$test_dir"' EXIT
-    local repository
-    for repository in "${repositories[@]}"; do
-      restic_runner "$repository" restore latest --tag joseph-server \
-        --include /etc/fstab --target "$test_dir/$repository" --verify
-      sudo test -s "$test_dir/$repository/etc/fstab"
-    done
-  )
+  verify_restores
   sudo systemctl enable --now joseph-backup.timer
   systemctl list-timers joseph-backup.timer --no-pager
+}
+
+write_restore_receipt() {
+  local target=$1 result=$2 snapshot_id=$3 attempted_at=$4
+  sudo /usr/bin/python3 - "$target" "$result" "$snapshot_id" "$attempted_at" "$restore_status_dir" <<'PY'
+import json
+import os
+import re
+import sys
+import tempfile
+
+target, result, snapshot_id, attempted_at, directory = sys.argv[1:]
+if target not in ("local", "b2") or result not in ("running", "success", "failure", "interrupted", "unconfigured"):
+    raise SystemExit("invalid restore receipt fields")
+if snapshot_id and not re.fullmatch(r"[0-9a-fA-F]{8,64}", snapshot_id):
+    snapshot_id = ""
+path = os.path.join(directory, target + ".json")
+os.makedirs(directory, mode=0o755, exist_ok=True)
+os.chmod(directory, 0o755)
+try:
+    with open(path, encoding="utf-8") as source:
+        previous = json.load(source)
+except (OSError, ValueError):
+    previous = {}
+receipt = {
+    "schema": 1,
+    "target": target,
+    "last_attempt": attempted_at,
+    "last_attempt_result": result,
+    "last_attempt_snapshot_id": snapshot_id or None,
+    "last_success": previous.get("last_success"),
+    "last_success_snapshot_id": previous.get("last_success_snapshot_id"),
+}
+if result == "success":
+    if not snapshot_id:
+        raise SystemExit("successful restore requires a snapshot ID")
+    receipt["last_success"] = attempted_at
+    receipt["last_success_snapshot_id"] = snapshot_id
+fd, temporary = tempfile.mkstemp(prefix="." + target + ".", dir=directory)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as output:
+        json.dump(receipt, output, separators=(",", ":"))
+        output.write("\n")
+        output.flush()
+        os.fsync(output.fileno())
+    os.chmod(temporary, 0o644)
+    os.replace(temporary, path)
+    directory_fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+finally:
+    if os.path.exists(temporary):
+        os.unlink(temporary)
+PY
+}
+
+latest_snapshot_id() {
+  local repository=$1
+  restic_runner "$repository" snapshots --json --host "$(hostname)" --tag joseph-server |
+    python3 -c '
+import datetime, json, re, sys
+records = json.load(sys.stdin)
+if not isinstance(records, list):
+    sys.exit("Unexpected restic snapshot listing")
+valid = []
+for record in records:
+    snapshot_id = record.get("id", "")
+    stamp = record.get("time", "")
+    if not re.fullmatch(r"[0-9a-fA-F]{8,64}", snapshot_id):
+        continue
+    try:
+        parsed = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        valid.append((parsed.timestamp(), snapshot_id))
+    except (TypeError, ValueError, OverflowError):
+        continue
+if not valid:
+    sys.exit("No tagged snapshots found")
+print(max(valid)[1])
+'
+}
+
+verify_restore_target() {
+  local repository=$1 target=$2 attempted_at test_dir snapshot_id="" result=failure receipt_error=0
+  attempted_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  RESTORE_ACTIVE_TARGET=$target
+  RESTORE_ACTIVE_ATTEMPT=$attempted_at
+  RESTORE_ACTIVE_SNAPSHOT=""
+  RESTORE_ACTIVE_DIR=""
+  if ! write_restore_receipt "$target" running "" "$attempted_at"; then
+    printf 'Could not record the start of the %s restore check.\n' "$target" >&2
+    receipt_error=1
+  fi
+  test_dir=$(sudo mktemp -d "$restore_tmp_root/joseph-restore-check-${target}.XXXXXXXX") || {
+    printf 'Could not create a fresh %s restore directory.\n' "$target" >&2
+    write_restore_receipt "$target" failure "" "$attempted_at"
+    RESTORE_ACTIVE_TARGET=""
+    return 1
+  }
+  RESTORE_ACTIVE_DIR=$test_dir
+
+  if [[ "$repository" = b2 ]] && ! sudo test -d "$credentials"; then
+    printf 'B2 restore credentials are unavailable.\n' >&2
+  elif snapshot_id=$(latest_snapshot_id "$repository"); then
+    RESTORE_ACTIVE_SNAPSHOT=$snapshot_id
+    if restic_runner "$repository" restore "$snapshot_id" --tag joseph-server \
+        --include /etc/fstab --target "$test_dir" --verify &&
+       sudo test -s "$test_dir/etc/fstab"; then
+      result=success
+    else
+      printf '%s restore verification failed for snapshot %s.\n' "$target" "$snapshot_id" >&2
+    fi
+  else
+    printf 'Could not select a verified %s snapshot.\n' "$target" >&2
+  fi
+
+  if ! write_restore_receipt "$target" "$result" "$snapshot_id" "$attempted_at"; then
+    printf 'Could not record the final %s restore result.\n' "$target" >&2
+    receipt_error=1
+  fi
+  if ! sudo rm -r --one-file-system -- "$test_dir"; then
+    printf 'Could not remove the disposable %s restore directory: %s\n' "$target" "$test_dir" >&2
+    result=failure
+    write_restore_receipt "$target" failure "$snapshot_id" "$attempted_at"
+  fi
+  RESTORE_ACTIVE_DIR=""
+  if [[ ( "$result" = success || "$result" = unconfigured ) && "$receipt_error" = 0 ]]; then
+    if [[ "$result" = unconfigured ]]; then
+      printf 'LinuxStorage restore check skipped: repository is not configured.\n'
+      RESTORE_ACTIVE_TARGET=""
+      return 0
+    fi
+    printf '%s restore verified from snapshot %s.\n' "$target" "$snapshot_id"
+    RESTORE_ACTIVE_TARGET=""
+    return 0
+  fi
+  if [[ "$result" = success ]]; then
+    printf '%s restore succeeded but its receipt could not be confirmed.\n' "$target" >&2
+  fi
+  RESTORE_ACTIVE_TARGET=""
+  return 1
+}
+
+restore_interrupted() {
+  local exit_code=${1:-130}
+  trap - INT TERM HUP
+  if [[ -n "${RESTORE_ACTIVE_TARGET:-}" ]]; then
+    if [[ -n "${RESTORE_ACTIVE_DIR:-}" ]]; then
+      sudo rm -r --one-file-system -- "$RESTORE_ACTIVE_DIR" 2>/dev/null || true
+    fi
+    write_restore_receipt "${RESTORE_ACTIVE_TARGET}" interrupted \
+      "${RESTORE_ACTIVE_SNAPSHOT:-}" "${RESTORE_ACTIVE_ATTEMPT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" || true
+  fi
+  exit "$exit_code"
+}
+
+verify_restores() {
+  local failures=0 lock_fd
+  mkdir -p -- "$restore_lock_dir"
+  chmod 0700 "$restore_lock_dir"
+  exec {lock_fd}>"$restore_lock_dir/verify-restores.lock"
+  if ! flock -n "$lock_fd"; then
+    exec {lock_fd}>&-
+    die 'A restore verification is already running.'
+  fi
+  RESTORE_ACTIVE_TARGET=""
+  RESTORE_ACTIVE_ATTEMPT=""
+  RESTORE_ACTIVE_SNAPSHOT=""
+  RESTORE_ACTIVE_DIR=""
+  trap 'restore_interrupted 130' INT
+  trap 'restore_interrupted 143' TERM
+  trap 'restore_interrupted 129' HUP
+  backup_idle
+  # Keep target attempts independent so a failure at one destination never skips the other.
+  verify_restore_target b2 b2 || failures=1
+  if sudo test -s "$credentials/local-password"; then
+    verify_restore_target local local || failures=1
+  else
+    local attempted_at
+    attempted_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    if write_restore_receipt local unconfigured "" "$attempted_at"; then
+      printf 'LinuxStorage restore check is unconfigured; B2 was checked.\n'
+    else
+      printf 'Could not record that LinuxStorage restore checking is unconfigured.\n' >&2
+      failures=1
+    fi
+  fi
+  trap - INT TERM HUP
+  exec {lock_fd}>&-
+  return "$failures"
 }
 
 grep -Eq '^ID="?ubuntu"?$' /etc/os-release || die 'Run on Ubuntu.'
@@ -437,8 +653,10 @@ case "${1:-status}" in
   nextcloud-proxy) nextcloud_proxy ;;
   workstation) workstation ;;
   jenkins) jenkins ;;
+  bookstack) bookstack ;;
   backup) backup_idle; sudo systemctl start --no-block joseph-backup.service ;;
   enable-timer) enable_timer ;;
+  verify-restores) verify_restores ;;
   recover) recover "${@:2}" ;;
-  *) die "Usage: $0 {status|setup|nextcloud-proxy|workstation|jenkins|backup|enable-timer|recover [b2|local] [snapshot]}" ;;
+  *) die "Usage: $0 {status|setup|nextcloud-proxy|workstation|jenkins|bookstack|backup|verify-restores|enable-timer|recover [b2|local] [snapshot]}" ;;
 esac

@@ -259,6 +259,12 @@ After the job succeeds, exit the log viewer with **Ctrl-C** and check both snaps
 
 After checking the restores and confirming the Healthchecks notification channel, enable the nightly timer. It runs at 03:15 server time with up to ten minutes of randomized delay. Both backup destinations run under systemd even when nobody is logged in.
 
+Run `verify-restores` at any time to recheck the latest tagged snapshot from LinuxStorage and B2. Each configured check selects and pins a snapshot ID, restores `/etc/fstab` into its own fresh disposable directory, verifies it, and records the attempt under `/var/lib/server-status/restores/`. The root-owned JSON receipts contain only attempt/result times and snapshot IDs; the directory is readable by the dashboard account. A failed check leaves the previous successful snapshot receipt intact. Overlapping checks are refused, and an interrupted check cleans its temporary restore and records the interruption. `enable-timer` runs the same checks before enabling the timer; when local credentials are absent, B2 alone is required as before. This is an explicit action and adds no restore schedule.
+
+```bash
+bash ~/dotfiles/hosts/ubuntu-server/server-setup.sh verify-restores
+```
+
 ```bash
 sudo systemctl enable --now joseph-backup.timer
 systemctl list-timers joseph-backup.timer
@@ -277,6 +283,14 @@ bash ~/dotfiles/hosts/ubuntu-server/server-setup.sh workstation
 Open the HTTPS URL on port `9443` from a tailnet device. code-server runs as `joseph`, listens on loopback, and starts even when you're logged out. Use the generated password in `~/.config/code-server/config.yaml` at the login screen. [code-server access guide](https://coder.com/docs/code-server/guide)
 
 The backup script can include a PostgreSQL database named `research` once that database exists and root creates `/etc/restic-joseph/include-research-db`.
+
+## Optional BookStack
+
+Run the following command as `joseph` on Ubuntu. It installs BookStack and MariaDB, adds BookStack to the existing nightly backup job, and verifies the private HTTPS endpoint on port 11443. [BookStack login, maintenance, and recovery](bookstack/README.md)
+
+```bash
+bash ~/dotfiles/hosts/ubuntu-server/server-setup.sh bookstack
+```
 
 ## Optional Jenkins controller
 
