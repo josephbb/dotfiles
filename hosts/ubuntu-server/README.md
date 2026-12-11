@@ -284,6 +284,10 @@ Open the HTTPS URL on port `9443` from a tailnet device. code-server runs as `jo
 
 The backup script can include a PostgreSQL database named `research` once that database exists and root creates `/etc/restic-joseph/include-research-db`.
 
+## Private service directory
+
+Clone your private Forgejo server-directory repository into ~/github/server-directory and run the server-directory action of server-setup.sh. The user service starts at boot with linger enabled, serves on loopback port 8093, and publishes through private Tailscale HTTPS port 14443. The source checkout is included in the existing home-directory backup.
+
 ## Optional Home Assistant and AdGuard Home
 
 Run `bash ~/dotfiles/hosts/ubuntu-server/server-setup.sh smart-home` as `joseph` on Ubuntu. [Setup, login, DNS rollout, and recovery](smart-home/README.md)

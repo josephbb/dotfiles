@@ -296,6 +296,22 @@ if not isinstance(data, dict) or not all(data.get(name) is True for name in ("da
   printf 'BookStack is ready at %s/login\n' "$url"
 }
 
+server_directory() {
+  local dns
+  dns=$(tailnet_dns)
+  [[ -f "$HOME/github/server-directory/server.py" ]] ||
+    die 'Clone your server-directory repository into ~/github/server-directory first.'
+  private_endpoint_state "$dns" 14443 http://127.0.0.1:8093 >/dev/null
+  mkdir -p "$HOME/.config/systemd/user"
+  install -m 0644 "$host_dir/systemd/user/server-directory.service" "$HOME/.config/systemd/user/server-directory.service"
+  systemctl --user daemon-reload
+  systemctl --user enable --now server-directory.service
+  curl --noproxy '*' -fsS --retry 5 --retry-connrefused --retry-delay 1 --max-time 5 -o /dev/null http://127.0.0.1:8093/
+  sudo loginctl enable-linger joseph
+  publish_private "$dns" 14443 http://127.0.0.1:8093
+  curl --noproxy '*' -fsS --max-time 10 -o /dev/null "https://$dns:14443/"
+}
+
 smart_home() {
   local dns
   dns=$(tailnet_dns)
@@ -670,9 +686,10 @@ case "${1:-status}" in
   jenkins) jenkins ;;
   bookstack) bookstack ;;
   smart-home) smart_home ;;
+  server-directory) server_directory ;;
   backup) backup_idle; sudo systemctl start --no-block joseph-backup.service ;;
   enable-timer) enable_timer ;;
   verify-restores) verify_restores ;;
   recover) recover "${@:2}" ;;
-  *) die "Usage: $0 {status|setup|nextcloud-proxy|workstation|jenkins|bookstack|smart-home|backup|verify-restores|enable-timer|recover [b2|local] [snapshot]}" ;;
+  *) die "Usage: $0 {status|setup|nextcloud-proxy|workstation|jenkins|bookstack|smart-home|server-directory|backup|verify-restores|enable-timer|recover [b2|local] [snapshot]}" ;;
 esac
