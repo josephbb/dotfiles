@@ -258,6 +258,65 @@ publish_code_server() {
   publish_private "$1" 9443 http://127.0.0.1:8081
 }
 
+jenkins() (
+  local keyring=/etc/apt/keyrings/jenkins-keyring.asc
+  local repository=/etc/apt/sources.list.d/jenkins.list
+  local dropin=/etc/systemd/system/jenkins.service.d/90-dotfiles-loopback.conf
+  local template="$host_dir/systemd/jenkins.service.d/90-dotfiles-loopback.conf"
+  local repository_line='deb [signed-by=/etc/apt/keyrings/jenkins-keyring.asc] https://pkg.jenkins.io/debian-stable binary/'
+  local stage previous_pid main_pid listeners restart=0
+
+  sudo -v
+  previous_pid=$(systemctl show -p MainPID --value jenkins.service 2>/dev/null || true)
+  listeners=$(sudo ss -H -ltnp 'sport = :8090')
+  if [[ -n "$listeners" ]]; then
+    if [[ ! "$previous_pid" =~ ^[1-9][0-9]*$ ]] ||
+       ! awk -v pid="$previous_pid" '!index($0, "pid=" pid ",") { exit 1 }' <<< "$listeners"; then
+      die 'TCP port 8090 is already in use by another service.'
+    fi
+  else
+    restart=1
+  fi
+
+  stage=$(mktemp -d)
+  trap 'rm -f -- "$stage/key.asc" "$stage/jenkins.list"; rmdir -- "$stage"' EXIT
+  printf '%s\n' "$repository_line" > "$stage/jenkins.list"
+  if sudo test -e "$repository" && ! sudo cmp -s "$stage/jenkins.list" "$repository"; then
+    die "An existing Jenkins source at $repository differs from the LTS source."
+  fi
+  curl --proto '=https' -fsSL https://pkg.jenkins.io/debian-stable/jenkins.io-2026.key -o "$stage/key.asc"
+  sudo install -d -m 0755 /etc/apt/keyrings
+  sudo install -m 0644 "$stage/key.asc" "$keyring"
+  sudo install -m 0644 "$stage/jenkins.list" "$repository"
+  # The package may start the daemon during installation.
+  if ! sudo cmp -s "$template" "$dropin"; then
+    sudo install -d -m 0755 /etc/systemd/system/jenkins.service.d
+    sudo install -m 0644 "$template" "$dropin"
+    restart=1
+  fi
+  sudo systemctl daemon-reload
+  sudo apt-get update
+  sudo apt-get install -y fontconfig openjdk-21-jre
+  sudo apt-get install -y jenkins
+  if (( restart )) && [[ "$previous_pid" =~ ^[1-9][0-9]*$ ]] &&
+     [[ "$(systemctl show -p MainPID --value jenkins.service)" = "$previous_pid" ]]; then
+    sudo systemctl restart jenkins.service
+  fi
+  sudo systemctl enable --now jenkins.service
+
+  main_pid=$(systemctl show -p MainPID --value jenkins.service)
+  listeners=$(sudo ss -H -ltnp 'sport = :8090')
+  if ! awk -v pid="$main_pid" '
+      NF { if (!index($0, "pid=" pid ",") || ($4 != "127.0.0.1:8090" && $4 != "[::ffff:127.0.0.1]:8090")) bad=1; found=1 }
+      END { exit !(found && !bad) }' <<< "$listeners" ||
+     [[ "$(systemctl show -p User --value jenkins.service)" != jenkins ]]; then
+    sudo systemctl stop jenkins.service
+    die 'Stopped Jenkins because its HTTP listener or service account differed from the configuration.'
+  fi
+
+  printf '%s\n' 'Jenkins is listening on 127.0.0.1:8090. See the Ubuntu host README for the SSH tunnel and setup wizard.'
+)
+
 workstation() {
   local dns
   dns=$(tailnet_dns)
@@ -377,8 +436,9 @@ case "${1:-status}" in
   setup) setup ;;
   nextcloud-proxy) nextcloud_proxy ;;
   workstation) workstation ;;
+  jenkins) jenkins ;;
   backup) backup_idle; sudo systemctl start --no-block joseph-backup.service ;;
   enable-timer) enable_timer ;;
   recover) recover "${@:2}" ;;
-  *) die "Usage: $0 {status|setup|nextcloud-proxy|workstation|backup|enable-timer|recover [b2|local] [snapshot]}" ;;
+  *) die "Usage: $0 {status|setup|nextcloud-proxy|workstation|jenkins|backup|enable-timer|recover [b2|local] [snapshot]}" ;;
 esac

@@ -277,3 +277,23 @@ bash ~/dotfiles/hosts/ubuntu-server/server-setup.sh workstation
 Open the HTTPS URL on port `9443` from a tailnet device. code-server runs as `joseph`, listens on loopback, and starts even when you're logged out. Use the generated password in `~/.config/code-server/config.yaml` at the login screen. [code-server access guide](https://coder.com/docs/code-server/guide)
 
 The backup script can include a PostgreSQL database named `research` once that database exists and root creates `/etc/restic-joseph/include-research-db`.
+
+## Optional Jenkins controller
+
+On Ubuntu, this action installs Java 21 and the Jenkins LTS package, then enables the dedicated `jenkins` service. Its web interface binds to `127.0.0.1:8090`. [Jenkins Linux installation](https://www.jenkins.io/doc/book/installing/linux/)
+
+```bash
+bash ~/dotfiles/hosts/ubuntu-server/server-setup.sh jenkins
+```
+
+On the Mac, connect to Tailscale and open an SSH tunnel. Keep it running while using [the Jenkins web interface](http://127.0.0.1:8090/).
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8090:127.0.0.1:8090 joseph@joseph-workstation
+```
+
+At first sign-in, the setup wizard asks for the initial unlock password. Read it in your Ubuntu terminal, enter it in the wizard, and create your administrator account.
+
+```bash
+sudo cat /var/lib/jenkins/secrets/initialAdminPassword
+```
