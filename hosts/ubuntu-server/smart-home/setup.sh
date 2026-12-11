@@ -108,6 +108,20 @@ for port in 8123 8092; do
     sleep 4
   done
 done
+
+if /usr/bin/python3 "$source_dir/promote-http.py" --needed; then
+  docker compose --project-name smart-home stop --timeout 90 homeassistant
+  if ! /usr/bin/python3 "$source_dir/promote-http.py"; then
+    docker compose --project-name smart-home start homeassistant
+    exit 1
+  fi
+  docker compose --project-name smart-home start homeassistant
+  deadline=$((SECONDS + 180))
+  until curl --noproxy '*' -fsSL --max-time 4 -H 'X-Forwarded-For: 100.64.0.1' -o /dev/null http://127.0.0.1:8123/; do
+    (( SECONDS < deadline )) || { echo 'Home Assistant proxy verification timed out.' >&2; exit 1; }
+    sleep 3
+  done
+fi
 touch /var/lib/homeassistant/setup-ready /var/lib/adguardhome/setup-ready
 echo 'Home Assistant and AdGuard Home are ready on loopback.'
 echo 'AdGuard admin credentials are in /etc/smart-home/adguard-initial-credentials.'
